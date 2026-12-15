@@ -21,8 +21,13 @@ export const durableServerRuns = {
 /** What the durable server reports for a thread (`GET /threads/{id}`). */
 type DurableSource = {
   readonly threadId: string;
-  getThread(threadId: string): Promise<{ running: boolean } | null>;
+  getThread(
+    threadId: string,
+    signal: AbortSignal,
+  ): Promise<{ running: boolean } | null>;
 };
+
+const DURABLE_THREAD_READ_TIMEOUT_MS = 5_000;
 
 const headOf = (repository: ExportedMessageRepository) =>
   repository.headId
@@ -48,7 +53,12 @@ export const withDurableRuns = (
 ): ThreadHistoryAdapter => {
   const load: ThreadHistoryAdapter["load"] = async () => {
     // The server ends its Cloud run before it reports the thread as not running, so it is read first: a finished run is never resumed.
-    const thread = await agent.getThread(agent.threadId).catch(() => null);
+    const thread = await agent
+      .getThread(
+        agent.threadId,
+        AbortSignal.timeout(DURABLE_THREAD_READ_TIMEOUT_MS),
+      )
+      .catch(() => null);
     const repository = await history.load();
     if (repository.unstable_resume || !thread?.running) return repository;
     const head = headOf(repository);

@@ -79,6 +79,43 @@ describe("withDurableRuns", () => {
     expect(await history.load()).toBe(stored);
   });
 
+  it("falls back to Cloud when the durable thread request stalls", async () => {
+    vi.useFakeTimers();
+    const deadline = new AbortController();
+    const timeout = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockImplementation((ms) => {
+        setTimeout(() => deadline.abort(), ms);
+        return deadline.signal;
+      });
+    const stored = { messages: [user] };
+    const { history, agent, order } = setup(stored, null);
+    let requestedSignal: AbortSignal | undefined;
+    agent.getThread.mockImplementationOnce(
+      (_threadId: string, signal?: AbortSignal) => {
+        order.push("durable:durable-1");
+        requestedSignal = signal;
+        return new Promise<never>((_, reject) => {
+          signal?.addEventListener("abort", () => reject(signal.reason));
+        });
+      },
+    );
+
+    try {
+      const load = history.load();
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(order).toEqual(["durable:durable-1"]);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(order).toEqual(["durable:durable-1", "cloud"]);
+      expect(requestedSignal?.aborted).toBe(true);
+      await expect(load).resolves.toBe(stored);
+    } finally {
+      timeout.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("passes everything else through to the Cloud history", async () => {
     const { history } = setup({ messages: [] }, null);
     expect((history as unknown as { marker: string }).marker).toBe("cloud");
